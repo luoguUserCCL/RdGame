@@ -230,7 +230,42 @@ struct GameState{
         }
 };
 void assign_identities(GameState&state,mt19937&rng){int n=state.n,nz,nn,nf;if(n<=4){nz=nn=nf=1;}else if(n==5){nz=1;nn=1;nf=2;}else if(n==6){nz=2;nn=1;nf=2;}else if(n==7){nz=2;nn=1;nf=3;}else if(n==8){nz=2;nn=2;nf=3;}else if(n==9){nz=3;nn=1;nf=4;}else{nz=3;nn=2;nf=4;}vector<int>roles={1};for(int i=0;i<nz;i++)roles.push_back(2);for(int i=0;i<nn;i++)roles.push_back(3);for(int i=0;i<nf;i++)roles.push_back(4);shuffle(roles.begin(),roles.end(),rng);for(int i=0;i<n;i++)state.identity[i]=roles[i];for(int i=1;i<n;i++)if(state.identity[i]==1){swap(state.identity[0],state.identity[i]);break;}state.revealed[0]=1;state.hp[0]+=2;}
-void extract_features(GameState&state,int my_idx,float*feat,int ran=0,int nhurt=0){feat[0]=state.n/10.0f;feat[1]=my_idx/10.0f;feat[2]=state.hp[my_idx]/10.0f;feat[3]=state.ehp[my_idx]/20.0f;feat[4]=state.fl[my_idx]/5.0f;feat[5]=state.ed[my_idx]/5.0f;feat[6]=state.re[my_idx]/5.0f;feat[7]=state.ch[my_idx]/5.0f;vector<int>oth;for(int j=0;j<state.n;j++)if(j!=my_idx&&state.alive(j))oth.push_back(j);if(!oth.empty()){int sHP=0,sEHP=0,sfl=0,sed=0,sre=0,sch=0,mn=INT_MAX,mx=0;for(int j:oth){sHP+=state.hp[j];sEHP+=state.ehp[j];sfl+=state.fl[j];sed+=state.ed[j];sre+=state.re[j];sch+=state.ch[j];mn=min(mn,state.hp[j]);mx=max(mx,state.hp[j]);}feat[8]=sHP/90.0f;feat[9]=sEHP/180.0f;feat[10]=sfl/50.0f;feat[11]=sed/50.0f;feat[12]=sre/50.0f;feat[13]=sch/50.0f;feat[14]=mn/10.0f;feat[15]=mx/10.0f;}else{for(int k=8;k<=15;k++)feat[k]=0;}feat[16]=state.turn/50.0f;feat[17]=ran/999999.0f;feat[18]=get_digits(ran)/6.0f;feat[19]=nhurt/20.0f;}
+void extract_features(GameState&state,int my_idx,float*feat,int ran=0,int nhurt=0){
+        feat[0]=state.n/10.0f;feat[1]=my_idx/10.0f;
+        feat[2]=state.hp[my_idx]/10.0f;feat[3]=state.ehp[my_idx]/20.0f;
+        feat[4]=state.fl[my_idx]/5.0f;feat[5]=state.ed[my_idx]/5.0f;
+        feat[6]=state.re[my_idx]/5.0f;feat[7]=state.ch[my_idx]/5.0f;
+        vector<int>oth;for(int j=0;j<state.n;j++)if(j!=my_idx&&state.alive(j))oth.push_back(j);
+        bool is_identity=!state.identity.empty();
+        if(is_identity){
+                // Identity mode: identity-aware features for feat[8-13]
+                int my_id=state.identity[my_idx];
+                feat[8]=my_id/4.0f;  // my identity (0.25=zhu,0.5=zhong,0.75=nei,1.0=fan)
+                bool zhu_alive=false;int zhu_hp_total=0;
+                for(int k=0;k<state.n;k++)if(state.identity[k]==1&&state.alive(k)){zhu_alive=true;zhu_hp_total=state.hp[k]+state.ehp[k];}
+                feat[9]=zhu_alive?1.0f:0.0f;   // zhu alive
+                feat[10]=zhu_hp_total/12.0f;     // zhu total HP
+                int ally=0,enemy=0;
+                for(int k=0;k<state.n;k++)if(k!=my_idx&&state.alive(k)){
+                        int kid=state.identity[k];
+                        if(my_id==1){if(kid==2)ally++;else enemy++;}
+                        else if(my_id==2){if(kid==1||kid==2)ally++;else enemy++;}
+                        else if(my_id==3){enemy++;}
+                        else{if(kid==4)ally++;else enemy++;}
+                }
+                feat[11]=ally/8.0f;feat[12]=enemy/8.0f;
+                feat[13]=state.alive_count()/10.0f;
+        }else{
+                // Melee mode: aggregated opponent stats
+                if(!oth.empty()){int sHP=0,sEHP=0,sfl=0,sed=0,sre=0,sch=0;
+                        for(int j:oth){sHP+=state.hp[j];sEHP+=state.ehp[j];sfl+=state.fl[j];sed+=state.ed[j];sre+=state.re[j];sch+=state.ch[j];}
+                        feat[8]=sHP/90.0f;feat[9]=sEHP/180.0f;feat[10]=sfl/50.0f;feat[11]=sed/50.0f;feat[12]=sre/50.0f;feat[13]=sch/50.0f;
+                }else{for(int k=8;k<=13;k++)feat[k]=0;}
+        }
+        if(!oth.empty()){int mn=INT_MAX,mx=0;for(int j:oth){mn=min(mn,state.hp[j]);mx=max(mx,state.hp[j]);}feat[14]=mn/10.0f;feat[15]=mx/10.0f;}
+        else{feat[14]=0;feat[15]=0;}
+        feat[16]=state.turn/50.0f;feat[17]=ran/999999.0f;feat[18]=get_digits(ran)/6.0f;feat[19]=nhurt/20.0f;
+}
 mt19937 game_rng(42);
 
 // ====== MLP-based value (replaces value_of_math) ======
@@ -281,29 +316,38 @@ void simulate_turn(GameState&state,int my_idx,int&target,AINet&net,float eps,boo
         if(state.done||!state.alive(my_idx))return;
         if(target<0||!state.alive(target)){for(int j=0;j<state.n;j++)if(j!=my_idx&&state.alive(j)){target=j;break;}}
         int ran=game_rng()%(RNG_MAX+1);
-        int nhurt=hurt(ran),nflip=flip_bonus(ran),nedit=edit_bonus(ran),nreroll=reroll_bonus(ran),nchange=change_bonus(ran);
-        int digits=get_digits(ran);if(digits==5)nhurt<<=1;
-        float feat[IN_DIM];extract_features(state,my_idx,feat,ran,nhurt);
-        float p[NUM_ITEM_OUT];net.item_net.forward(feat,p,IN_DIM,NUM_ITEM_OUT);
+        int nhurt=hurt(ran);int digits=get_digits(ran);if(digits==5)nhurt<<=1;
         uniform_real_distribution<float>ud(0,1);
-        bool uf=false,ue=false,ur=false,uc=false;
-        if(ud(game_rng)<eps){
-                vector<int>ch;if(state.fl[my_idx]>0)ch.push_back(1);if(state.ed[my_idx]>0)ch.push_back(2);if(state.re[my_idx]>0)ch.push_back(3);if(state.ch[my_idx]>0)ch.push_back(4);
-                if(!ch.empty()){int c=ch[game_rng()%ch.size()];if(c==1)uf=true;else if(c==2)ue=true;else if(c==3)ur=true;else uc=true;}
-        }else{
-                float th=0.5f;if(state.fl[my_idx]>0&&p[0]>th)uf=true;if(state.ed[my_idx]>0&&p[1]>th)ue=true;if(state.re[my_idx]>0&&p[2]>th)ur=true;if(state.ch[my_idx]>0&&p[3]>th)uc=true;
+
+        // === Value-net-driven item decisions (replaces item_net threshold) ===
+        // Flip: compare V(flip(ran)) vs V(ran)
+        if(state.fl[my_idx]>0){
+                if(ud(game_rng)<eps){if(ud(game_rng)<0.5f){state.fl[my_idx]--;ran=flip_num(ran);}}
+                else{int flipped=flip_num(ran);if(eval_value_of(state,my_idx,net,flipped)>eval_value_of(state,my_idx,net,ran)){state.fl[my_idx]--;ran=flipped;}}
         }
-        if(uf&&state.fl[my_idx]>0){state.fl[my_idx]--;ran=flip_num(ran);}
-        if(ue&&state.ed[my_idx]>0){auto[ep,ed]=eval_edit_best(state,my_idx,net,ran);int nv=edit_num(ran,ep,ed);if(eval_value_of(state,my_idx,net,nv)>eval_value_of(state,my_idx,net,ran)){state.ed[my_idx]--;ran=nv;}}
-        if(ur&&state.re[my_idx]>0){state.re[my_idx]--;ran=game_rng()%(RNG_MAX+1);}
-        if(uc&&state.ch[my_idx]>0){
-                // Apply change: pick best target via value_net, then consume the item.
-                int new_t=choose_change_target(state,my_idx,net,ran,nhurt);
-                if(new_t>=0&&new_t!=target){state.ch[my_idx]--;target=new_t;}
+        // Edit: find best edit, use if value improves
+        if(state.ed[my_idx]>0){
+                if(ud(game_rng)<eps){int len=get_digits(ran);if(len>0){int pos=game_rng()%len;int dl=(game_rng()%2)*2-1;state.ed[my_idx]--;ran=edit_num(ran,pos,dl);}}
+                else{auto[ep,ed]=eval_edit_best(state,my_idx,net,ran);int nv=edit_num(ran,ep,ed);if(eval_value_of(state,my_idx,net,nv)>eval_value_of(state,my_idx,net,ran)){state.ed[my_idx]--;ran=nv;}}
         }
-        nhurt=hurt(ran);nflip=flip_bonus(ran);nedit=edit_bonus(ran);nreroll=reroll_bonus(ran);nchange=change_bonus(ran);digits=get_digits(ran);if(digits==5)nhurt<<=1;
+        // Reroll: compare expected V of reroll vs current V
+        if(state.re[my_idx]>0){
+                if(ud(game_rng)<eps){if(ud(game_rng)<0.5f){state.re[my_idx]--;ran=game_rng()%(RNG_MAX+1);}}
+                else{float cur_v=eval_value_of(state,my_idx,net,ran);float sum_v=0;for(int t=0;t<3;t++){sum_v+=eval_value_of(state,my_idx,net,game_rng()%(RNG_MAX+1));}if(sum_v/3.0f>cur_v){state.re[my_idx]--;ran=game_rng()%(RNG_MAX+1);}}
+        }
+        // Change: pick best target via value_net
+        if(state.ch[my_idx]>0){
+                if(ud(game_rng)<eps){vector<int>cand;for(int k=0;k<state.n;k++)if(k!=my_idx&&state.alive(k))cand.push_back(k);if(!cand.empty()){int new_t=cand[game_rng()%cand.size()];if(new_t!=target){state.ch[my_idx]--;target=new_t;}}}
+                else{int new_t=choose_change_target(state,my_idx,net,ran,nhurt);if(new_t>=0&&new_t!=target){state.ch[my_idx]--;target=new_t;}}
+        }
+
+        // Recompute derived values after item usage
+        int nflip=flip_bonus(ran),nedit=edit_bonus(ran),nreroll=reroll_bonus(ran),nchange=change_bonus(ran);
+        nhurt=hurt(ran);digits=get_digits(ran);if(digits==5)nhurt<<=1;
+
+        // Post-roll item choice
         if(digits>=1&&digits<=4){
-                extract_features(state,my_idx,feat,ran,nhurt);
+                float feat[IN_DIM];extract_features(state,my_idx,feat,ran,nhurt);
                 float pp[NUM_ITEM_OUT];net.post_net.forward(feat,pp,IN_DIM,NUM_ITEM_OUT);
                 int r;if(ud(game_rng)<eps)r=game_rng()%5;else{r=0;for(int i=1;i<4;i++)if(pp[i]>pp[r])r=i;r++;}
                 if(r==1)state.fl[my_idx]++;else if(r==2)state.ed[my_idx]++;else if(r==3)state.re[my_idx]++;else if(r==4)state.ch[my_idx]++;
@@ -368,6 +412,36 @@ void train_value_batch(AINet&net,vector<vector<float>>&X,vector<float>&y,int epo
                         for(int j=0;j<NUM_VALUE_OUT;j++)net.value_net.b2[j]-=lr*gb2[j]/sz;
                         for(int j=0;j<IN_DIM*HID_DIM;j++)net.value_net.W1[j]-=lr*gW1[j]/sz;
                         for(int j=0;j<HID_DIM;j++)net.value_net.b1[j]-=lr*gb1[j]/sz;
+                }
+        }
+}
+
+// ====== Post-net training (CE): label = best item to gain ======
+void train_post_batch(AINet&net,vector<vector<float>>&X,vector<int>&Y,int epochs,float lr){
+        int N=X.size();if(N==0)return;mt19937 rng(88888);
+        for(int ep=0;ep<epochs;ep++){
+                vector<int>perm(N);iota(perm.begin(),perm.end(),0);shuffle(perm.begin(),perm.end(),rng);
+                constexpr int BS=64;
+                for(int i=0;i<N;i+=BS){
+                        int sz=min(BS,N-i);
+                        vector<float>gW1(IN_DIM*HID_DIM,0),gb1(HID_DIM,0),gW2(HID_DIM*NUM_ITEM_OUT,0),gb2(NUM_ITEM_OUT,0);
+                        for(int k=0;k<sz;k++){
+                                int idx=perm[i+k];float feat[IN_DIM];copy(X[idx].begin(),X[idx].end(),feat);
+                                float p[NUM_ITEM_OUT];net.post_net.forward(feat,p,IN_DIM,NUM_ITEM_OUT);
+                                float mx=*max_element(p,p+NUM_ITEM_OUT),sum=0,probs[NUM_ITEM_OUT];
+                                for(int j=0;j<NUM_ITEM_OUT;j++){probs[j]=expf(p[j]-mx);sum+=probs[j];}
+                                for(int j=0;j<NUM_ITEM_OUT;j++)probs[j]/=sum;
+                                float dz2[NUM_ITEM_OUT];
+                                for(int j=0;j<NUM_ITEM_OUT;j++){dz2[j]=probs[j];if(j==Y[idx])dz2[j]-=1;dz2[j]/=sz;}
+                                for(int m=0;m<NUM_ITEM_OUT;m++){gb2[m]+=dz2[m];for(int j=0;j<HID_DIM;j++)gW2[j*NUM_ITEM_OUT+m]+=net.post_net.a1_cache[j]*dz2[m];}
+                                float da1[HID_DIM];for(int j=0;j<HID_DIM;j++){da1[j]=0;for(int m=0;m<NUM_ITEM_OUT;m++)da1[j]+=dz2[m]*net.post_net.W2[j*NUM_ITEM_OUT+m];}
+                                float dz1[HID_DIM];for(int j=0;j<HID_DIM;j++)dz1[j]=da1[j]*(net.post_net.z1_cache[j]>0?1:0);
+                                for(int j=0;j<HID_DIM;j++){gb1[j]+=dz1[j];for(int k2=0;k2<IN_DIM;k2++)gW1[k2*HID_DIM+j]+=feat[k2]*dz1[j];}
+                        }
+                        for(int j=0;j<HID_DIM*NUM_ITEM_OUT;j++)net.post_net.W2[j]-=lr*gW2[j]/sz;
+                        for(int j=0;j<NUM_ITEM_OUT;j++)net.post_net.b2[j]-=lr*gb2[j]/sz;
+                        for(int j=0;j<IN_DIM*HID_DIM;j++)net.post_net.W1[j]-=lr*gW1[j]/sz;
+                        for(int j=0;j<HID_DIM;j++)net.post_net.b1[j]-=lr*gb1[j]/sz;
                 }
         }
 }
@@ -507,6 +581,8 @@ signed main(int argc,char**argv){
                 // For value_net MC training: record (features, my_idx, net_id) per turn.
                 struct ValueSample{vector<float>feat;float target;};
                 vector<ValueSample>Vs[5];
+                // Post-net training samples
+                vector<vector<float>>PX[5];vector<int>PY[5];
                 for(int g=0;g<games;g++){
                         int n=is_identity?(4+game_rng()%6):(2+game_rng()%8);
                         GameState state(n,is_identity);if(is_identity)assign_identities(state,game_rng);
@@ -534,6 +610,14 @@ signed main(int argc,char**argv){
                                         // Better: record inside simulate_turn. For simplicity here, just record pre-turn state.
                                         float vfeat[IN_DIM];extract_features(state,my_idx,vfeat);
                                         samples_this_game.push_back({vector<float>(vfeat,vfeat+IN_DIM),my_idx,net_id});
+                                        // Post-net training: collect features + best item label (value-net based)
+                                        {
+                                                float pfeat[IN_DIM];extract_features(state,my_idx,pfeat);
+                                                float po[NUM_ITEM_OUT];nets[net_id].post_net.forward(pfeat,po,IN_DIM,NUM_ITEM_OUT);
+                                                int best_item=0;for(int i=1;i<4;i++)if(po[i]>po[best_item])best_item=i;
+                                                PX[net_id].push_back(vector<float>(pfeat,pfeat+IN_DIM));
+                                                PY[net_id].push_back(best_item);
+                                        }
                                         if(state.done)break;
                                 }
                         }
@@ -556,6 +640,7 @@ signed main(int argc,char**argv){
                                 for(auto&s:Vs[id]){VX.push_back(s.feat);VY.push_back(s.target);}
                                 train_value_batch(nets[id],VX,VY,epochs,0.01f);
                         }
+                        if(!PX[id].empty())train_post_batch(nets[id],PX[id],PY[id],epochs,0.01f);
                 }
                 if(is_identity){for(int id=1;id<=4;id++){export_weights(nets[id],H_FILES[id]);save_bin(BIN_FILES[id],nets[id]);}}
                 else{export_weights(nets[0],H_FILES[0]);save_bin(BIN_FILES[0],nets[0]);}

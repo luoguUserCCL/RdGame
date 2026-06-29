@@ -259,9 +259,11 @@ namespace AI{
 
         // Standardised 20-dim feature extractor - matches self_play.cpp exactly.
         // If ran<0 (target selection phase), ran/digits/nhurt slots are zeroed.
+        // Identity mode: feat[8-13] use identity-aware features instead of aggregated stats.
         void extractFeatures(int n,int myIdx,const vector<int>&HP,const vector<int>&EHP,
                              const vector<int>&fl,const vector<int>&ed,const vector<int>&re,
-                             const vector<int>&ch,int turn,float*feat,int ran=-1,int nhurt=0){
+                             const vector<int>&ch,int turn,float*feat,int ran=-1,int nhurt=0,
+                             int gameMode=1,const vector<int>*identityPtr=nullptr){
                 feat[0]=n/10.0f;
                 feat[1]=myIdx/10.0f;
                 feat[2]=HP[myIdx]/10.0f;
@@ -272,12 +274,34 @@ namespace AI{
                 feat[7]=ch[myIdx]/5.0f;
                 vector<int>oth;
                 for(int j=0;j<n;j++)if(j!=myIdx&&HP[j]+EHP[j]>0)oth.push_back(j);
-                if(!oth.empty()){
-                        int sHP=0,sEHP=0,sfl=0,sed=0,sre=0,sch=0,mn=INT_MAX,mx=0;
-                        for(int j:oth){sHP+=HP[j];sEHP+=EHP[j];sfl+=fl[j];sed+=ed[j];sre+=re[j];sch+=ch[j];mn=min(mn,HP[j]);mx=max(mx,HP[j]);}
-                        feat[8]=sHP/90.0f;feat[9]=sEHP/180.0f;feat[10]=sfl/50.0f;feat[11]=sed/50.0f;feat[12]=sre/50.0f;feat[13]=sch/50.0f;
-                        feat[14]=mn/10.0f;feat[15]=mx/10.0f;
-                }else{for(int k=8;k<=15;k++)feat[k]=0;}
+                if(gameMode==2&&identityPtr&&!identityPtr->empty()){
+                        // Identity mode: identity-aware features for feat[8-13]
+                        int myId=(*identityPtr)[myIdx];
+                        feat[8]=myId/4.0f;  // my identity (0.25=zhu,0.5=zhong,0.75=nei,1.0=fan)
+                        bool zhuAlive=false;int zhuHpTotal=0;
+                        for(int k=0;k<n;k++)if((*identityPtr)[k]==1&&HP[k]+EHP[k]>0){zhuAlive=true;zhuHpTotal=HP[k]+EHP[k];}
+                        feat[9]=zhuAlive?1.0f:0.0f;   // zhu alive
+                        feat[10]=zhuHpTotal/12.0f;     // zhu total HP
+                        int ally=0,enemy=0;
+                        for(int k=0;k<n;k++)if(k!=myIdx&&HP[k]+EHP[k]>0){
+                                int kid=(*identityPtr)[k];
+                                if(myId==1){if(kid==2)ally++;else enemy++;}
+                                else if(myId==2){if(kid==1||kid==2)ally++;else enemy++;}
+                                else if(myId==3){enemy++;}
+                                else{if(kid==4)ally++;else enemy++;}
+                        }
+                        feat[11]=ally/8.0f;feat[12]=enemy/8.0f;
+                        int aliveCount=0;for(int k=0;k<n;k++)if(HP[k]+EHP[k]>0)aliveCount++;
+                        feat[13]=aliveCount/10.0f;
+                }else{
+                        // Melee mode: aggregated opponent stats
+                        if(!oth.empty()){int sHP=0,sEHP=0,sfl=0,sed=0,sre=0,sch=0;
+                                for(int j:oth){sHP+=HP[j];sEHP+=EHP[j];sfl+=fl[j];sed+=ed[j];sre+=re[j];sch+=ch[j];}
+                                feat[8]=sHP/90.0f;feat[9]=sEHP/180.0f;feat[10]=sfl/50.0f;feat[11]=sed/50.0f;feat[12]=sre/50.0f;feat[13]=sch/50.0f;
+                        }else{for(int k=8;k<=13;k++)feat[k]=0;}
+                }
+                if(!oth.empty()){int mn=INT_MAX,mx=0;for(int j:oth){mn=min(mn,HP[j]);mx=max(mx,HP[j]);}feat[14]=mn/10.0f;feat[15]=mx/10.0f;}
+                else{feat[14]=0;feat[15]=0;}
                 feat[16]=turn/50.0f;
                 if(ran>=0){
                         feat[17]=ran/999999.0f;
@@ -298,7 +322,7 @@ namespace AI{
                 if(gameMode==2&&identityPtr)myId=(*identityPtr)[myIdx];
                 WeightSet w=getWeights(gameMode,myId);
                 float feat[IN_DIM];
-                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,ran,nhurt);
+                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,ran,nhurt,gameMode,identityPtr);
                 float v;
                 forward(feat,w.vW1,w.vb1,w.vW2,w.vb2,&v,IN_DIM,N_VALUE);
                 return v;
@@ -313,7 +337,7 @@ namespace AI{
                 if(gameMode==2&&identityPtr)myId=(*identityPtr)[myIdx];
                 WeightSet w=getWeights(gameMode,myId);
                 float feat[IN_DIM];
-                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat);  // ran=-1 -> zeroed slots
+                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,-1,0,gameMode,identityPtr);  // ran=-1 -> zeroed slots
                 float logits[N_TARGET];
                 forward(feat,w.tW1,w.tb1,w.tW2,w.tb2,logits,IN_DIM,N_TARGET);
                 vector<int>cand;
@@ -331,7 +355,9 @@ namespace AI{
                 return best;
         }
 
-        // ====== Pure MLP item decision ======
+        // ====== Value-net-driven item decision (replaces item_net threshold) ======
+        // Instead of using item_net output > 0.5 threshold (which rarely fires),
+        // we compare V(state|item_used) vs V(state|current) using value_net.
         void decideItems(int n,int myIdx,const vector<int>&HP,const vector<int>&EHP,
                          const vector<int>&fl,const vector<int>&ed,const vector<int>&re,
                          const vector<int>&ch,int turn,int ran,int nhurt,
@@ -342,18 +368,33 @@ namespace AI{
                 useFlip=false;useEdit=false;useReroll=false;useChange=false;
                 int myId=1;
                 if(gameMode==2&&identityPtr)myId=(*identityPtr)[myIdx];
-                WeightSet w=getWeights(gameMode,myId);
-                float feat[IN_DIM];
-                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,ran,nhurt);
-                float p[N_ITEM];
-                forward(feat,w.iW1,w.ib1,w.iW2,w.ib2,p,IN_DIM,N_ITEM);
-                float thresh=0.5f;
-                if(difficulty==1)thresh=0.4f;
-                else if(difficulty==2)thresh=0.45f;
-                if(fl[myIdx]>0&&p[0]>thresh)useFlip=true;
-                if(ed[myIdx]>0&&p[1]>thresh&&isAttacker)useEdit=true;
-                if(re[myIdx]>0&&p[2]>thresh&&isAttacker)useReroll=true;
-                if(ch[myIdx]>0&&p[3]>thresh)useChange=true;
+
+                // Flip: compare V(flip(ran)) vs V(ran)
+                if(fl[myIdx]>0){
+                        int flipped=flipNum(ran);
+                        float vCur=evalValue(n,myIdx,HP,EHP,fl,ed,re,ch,turn,ran,nhurt,gameMode,identityPtr);
+                        int flHurt=hurtOf(flipped);int flDig=flipped==0?1:(int)log10(flipped)+1;if(flDig==5)flHurt<<=1;
+                        float vFlip=evalValue(n,myIdx,HP,EHP,fl,ed,re,ch,turn,flipped,flHurt,gameMode,identityPtr);
+                        if(vFlip>vCur)useFlip=true;
+                }
+                // Edit: compare V(best_edit(ran)) vs V(ran)
+                if(ed[myIdx]>0&&isAttacker){
+                        int pos,delta;
+                        getBestEdit(n,myIdx,HP,EHP,fl,ed,re,ch,turn,ran,nhurt,pos,delta,gameMode,identityPtr);
+                        int nv=editNum(ran,pos,delta);
+                        float vCur=evalValue(n,myIdx,HP,EHP,fl,ed,re,ch,turn,ran,nhurt,gameMode,identityPtr);
+                        int nvHurt=hurtOf(nv);int nvDig=nv==0?1:(int)log10(nv)+1;if(nvDig==5)nvHurt<<=1;
+                        float vEdit=evalValue(n,myIdx,HP,EHP,fl,ed,re,ch,turn,nv,nvHurt,gameMode,identityPtr);
+                        if(vEdit>vCur)useEdit=true;
+                }
+                // Reroll: use if current value is below average expectation
+                // Heuristic: reroll if current value_net prediction is low
+                if(re[myIdx]>0&&isAttacker){
+                        float vCur=evalValue(n,myIdx,HP,EHP,fl,ed,re,ch,turn,ran,nhurt,gameMode,identityPtr);
+                        if(vCur<0.45f)useReroll=true;  // Reroll when outlook is poor
+                }
+                // Change: always allow (chooseChangeTarget handles the actual decision)
+                if(ch[myIdx]>0)useChange=true;
         }
 
         // ====== Pure MLP post-item choice (1-4 digits: choose flip/edit/reroll/change) ======
@@ -366,7 +407,7 @@ namespace AI{
                 if(gameMode==2&&identityPtr)myId=(*identityPtr)[myIdx];
                 WeightSet w=getWeights(gameMode,myId);
                 float feat[IN_DIM];
-                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,ran,nhurt);
+                extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,ran,nhurt,gameMode,identityPtr);
                 float p[N_ITEM];
                 forward(feat,w.pW1,w.pb1,w.pW2,w.pb2,p,IN_DIM,N_ITEM);
                 float eps=0.0f;
@@ -414,7 +455,7 @@ namespace AI{
                 auto evalValueOf=[&](int x)->float{
                         int h=hurtOf(x);
                         float feat[IN_DIM];
-                        extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,x,h);
+                        extractFeatures(n,myIdx,HP,EHP,fl,ed,re,ch,turn,feat,x,h,gameMode,identityPtr);
                         float v;
                         forward(feat,w.vW1,w.vb1,w.vW2,w.vb2,&v,IN_DIM,N_VALUE);
                         return v;
@@ -482,7 +523,7 @@ namespace AI{
                         else{dmg-=EHP2[k];EHP2[k]=0;HP2[k]=max(0,HP2[k]-dmg);}
 
                         float feat[IN_DIM];
-                        extractFeatures(n,myIdx,HP2,EHP2,fl,ed,re,ch,turn,feat,ran,nhurt);
+                        extractFeatures(n,myIdx,HP2,EHP2,fl,ed,re,ch,turn,feat,ran,nhurt,gameMode,identityPtr);
                         float v;
                         forward(feat,w.vW1,w.vb1,w.vW2,w.vb2,&v,IN_DIM,N_VALUE);
                         if(v>bestV){bestV=v;best=k;}

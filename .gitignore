@@ -1,1 +1,10 @@
-bin2h\ncma_es\nself_play\ntrain_log*.txt
+bin2h
+cma_es
+self_play
+self_play.exe
+train_log*.txt
+weights_*.bin
+weights_*.bin.sigma
+weights_*.h
+RdGame_*gen.zip
+run_training.sh
